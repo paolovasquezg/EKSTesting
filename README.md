@@ -27,6 +27,8 @@ export IMAGE=$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPO:latest
 
 - The ALB goes in public subnets (`kubernetes.io/role/elb=1`)
 
+- Internal load balancers go in private subnets (`kubernetes.io/role/internal-elb=1`)
+
 ```bash
 eksctl utils associate-iam-oidc-provider --cluster $CLUSTER --region $AWS_REGION --approve
 curl -o iam_policy.json https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/main/docs/install/iam_policy.json
