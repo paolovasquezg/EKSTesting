@@ -1,0 +1,48 @@
+name: Deploy to EKS
+
+on:
+  workflow_dispatch:   # manual only: Actions → Deploy to EKS → Run workflow
+
+permissions:
+  id-token: write   # GitHub OIDC -> AWS role, no stored keys
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  CLUSTER: ${{ vars.CLUSTER }}
+  ECR_REPO: ${{ vars.ECR_REPO }}
+  APP_NAME: ${{ vars.APP_NAME }}
+  NAMESPACE: ${{ vars.NAMESPACE }}
+  POD_SG_ID: ${{ vars.POD_SG_ID }}
+  ALB_SG_ID: ${{ vars.ALB_SG_ID }}
+  CERT_ARN: ${{ vars.CERT_ARN }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push (amd64)
+        run: |
+          IMAGE=${{ steps.ecr.outputs.registry }}/$ECR_REPO:${{ github.sha }}
+          docker buildx build --platform linux/amd64 -t "$IMAGE" --push .
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+
+      - name: Deploy
+        run: |
+          aws eks update-kubeconfig --name "$CLUSTER" --region "$AWS_REGION"
+          envsubst < app.yaml | kubectl apply -f -
+          kubectl rollout status deploy/"$APP_NAME" -n "$NAMESPACE" --timeout=300s

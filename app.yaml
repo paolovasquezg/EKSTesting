@@ -1,0 +1,85 @@
+# APP_NAME   name and label for every object (e.g. myapp)
+# NAMESPACE  Kubernetes namespace (e.g. default)
+# IMAGE      full image URI, built for linux/amd64 (<account>.dkr.ecr.<region>.amazonaws.com/<repo>:<tag>)
+# POD_SG_ID  security group for the pods: inbound 8000 from ALB_SG_ID, all from the cluster SG; outbound all
+# ALB_SG_ID  security group for the load balancer: inbound 80 + 443 from 0.0.0.0/0; outbound 8000 to POD_SG_ID
+# CERT_ARN   ACM certificate ARN (same region as the cluster) for the domain pointed at the load balancer
+
+apiVersion: vpcresources.k8s.aws/v1beta1
+kind: SecurityGroupPolicy
+metadata: { name: ${APP_NAME}, namespace: ${NAMESPACE} }
+spec:
+  podSelector: { matchLabels: { app: ${APP_NAME} } }
+  securityGroups:
+    groupIds: [${POD_SG_ID}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: ${APP_NAME}, namespace: ${NAMESPACE} }
+spec:
+  selector: { matchLabels: { app: ${APP_NAME} } }
+  template:
+    metadata: { labels: { app: ${APP_NAME} } }
+    spec:
+      containers:
+        - name: api
+          image: ${IMAGE}
+          imagePullPolicy: Always
+          ports: [{ containerPort: 8000 }]
+          resources:
+            requests: { cpu: 250m, memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata: { name: ${APP_NAME}, namespace: ${NAMESPACE} }
+spec:
+  selector: { app: ${APP_NAME} }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ${APP_NAME}
+  namespace: ${NAMESPACE}
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/healthcheck-path: /health
+    alb.ingress.kubernetes.io/security-groups: ${ALB_SG_ID}
+    alb.ingress.kubernetes.io/manage-backend-security-group-rules: "false"
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/certificate-arn: ${CERT_ARN}
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: ${APP_NAME}, port: { number: 80 } } }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: ${APP_NAME}, namespace: ${NAMESPACE} }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: ${APP_NAME} }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - { type: Pods, value: 2, periodSeconds: 60 }
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 60 }
